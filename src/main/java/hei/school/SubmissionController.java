@@ -29,6 +29,9 @@ public class SubmissionController {
     @Autowired
     private JavaMailSender mailSender;
 
+    @Autowired
+    private GradeCalculator gradeCalculator;
+
     @PostMapping("/exercises/{id}/submissions")
     public ResponseEntity<?> submit(@PathVariable long id, @RequestBody Map<String, Object> body) {
         if (body.get("studentId") == null) {
@@ -75,7 +78,7 @@ public class SubmissionController {
                         "Temps écoulé : l'exercice durait " + duration + " minutes et a été démarré à " + startedAt));
             }
         }
-        boolean late = deadline != null && now.toLocalDate().isAfter(deadline);
+        boolean late = gradeCalculator.isLate(deadline, now);
 
         jdbcTemplate.update(
                 "INSERT INTO submission (exercise_id, student_id, content, repo_url, submitted_at) VALUES (?, ?, ?, ?, ?)",
@@ -109,16 +112,12 @@ public class SubmissionController {
         result.put("content", row.get("content"));
         result.put("repoUrl", row.get("repo_url"));
         result.put("submittedAt", submittedAt);
-        result.put("late", deadline != null && submittedAt.toLocalDate().isAfter(deadline));
+        result.put("late", gradeCalculator.isLate(deadline, submittedAt));
         if (row.get("raw_points") != null) {
             double raw = ((BigDecimal) row.get("raw_points")).doubleValue();
             double max = ((BigDecimal) row.get("max_points")).doubleValue();
             result.put("rawPoints", raw);
-            long minutesLate = deadline == null ? 0
-                    : java.time.Duration.between(deadline.plusDays(1).atStartOfDay(), submittedAt).toMinutes();
-            long daysLate = minutesLate <= 0 ? 0 : (minutesLate + 1439) / 1440;
-            double penalty = Math.min(daysLate * 0.10, 0.50);
-            result.put("grade", Math.round(raw / max * 20 * (1 - penalty) * 10) / 10.0);
+            result.put("grade", gradeCalculator.computeGrade(raw, max, deadline, submittedAt).doubleValue());
             result.put("feedback", row.get("feedback"));
         }
         return ResponseEntity.ok(result);
@@ -151,14 +150,8 @@ public class SubmissionController {
 
         LocalDate deadline = row.get("deadline") == null ? null : ((java.sql.Date) row.get("deadline")).toLocalDate();
         LocalDateTime submittedAt = ((Timestamp) row.get("submitted_at")).toLocalDateTime();
-        boolean late = deadline != null && submittedAt.toLocalDate().isAfter(deadline);
-
-        // grade out of 20, minus 10% per started day of delay (max 50%)
-        long minutesLate = deadline == null ? 0
-                : java.time.Duration.between(deadline.plusDays(1).atStartOfDay(), submittedAt).toMinutes();
-        long daysLate = minutesLate <= 0 ? 0 : (minutesLate + 1439) / 1440;
-        double penalty = Math.min(daysLate * 0.10, 0.50);
-        double grade = Math.round(points / max * 20 * (1 - penalty) * 10) / 10.0;
+        boolean late = gradeCalculator.isLate(deadline, submittedAt);
+        double grade = gradeCalculator.computeGrade(points, max, deadline, submittedAt).doubleValue();
 
         // notify the student by email
         String fullName = (String) row.get("full_name");

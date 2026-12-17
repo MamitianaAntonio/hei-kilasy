@@ -24,6 +24,9 @@ public class GradeReport {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private GradeCalculator gradeCalculator;
+
     public Map<String, Object> build(long studentId) {
         List<Map<String, Object>> students = jdbcTemplate.queryForList("SELECT * FROM student WHERE id = ?", studentId);
         if (students.isEmpty()) {
@@ -60,7 +63,7 @@ public class GradeReport {
             } else {
                 LocalDateTime submittedAt = ((Timestamp) row.get("submitted_at")).toLocalDateTime();
                 line.put("submittedAt", submittedAt);
-                line.put("late", deadline != null && submittedAt.toLocalDate().isAfter(deadline));
+                line.put("late", gradeCalculator.isLate(deadline, submittedAt));
                 if (row.get("duration_minutes") != null && row.get("started_at") != null) {
                     LocalDateTime startedAt = ((Timestamp) row.get("started_at")).toLocalDateTime();
                     line.put("timeUsedMinutes", java.time.Duration.between(startedAt, submittedAt).toMinutes());
@@ -71,12 +74,8 @@ public class GradeReport {
                 } else {
                     BigDecimal raw = (BigDecimal) row.get("raw_points");
                     BigDecimal max = (BigDecimal) row.get("max_points");
-                    long minutesLate = deadline == null ? 0
-                            : java.time.Duration.between(deadline.plusDays(1).atStartOfDay(), submittedAt).toMinutes();
-                    long daysLate = minutesLate <= 0 ? 0 : (minutesLate + 1439) / 1440;
-                    BigDecimal penalty = BigDecimal.valueOf(Math.min(daysLate, 5)).multiply(new BigDecimal("0.1"));
-                    BigDecimal grade = raw.multiply(new BigDecimal("20")).divide(max, 1, RoundingMode.HALF_UP)
-                            .multiply(BigDecimal.ONE.subtract(penalty)).setScale(1, RoundingMode.HALF_UP);
+                    BigDecimal grade = gradeCalculator.computeGrade(
+                            raw.doubleValue(), max.doubleValue(), deadline, submittedAt);
                     line.put("status", "CORRIGÉ");
                     line.put("grade", grade);
                     line.put("feedback", row.get("feedback"));
