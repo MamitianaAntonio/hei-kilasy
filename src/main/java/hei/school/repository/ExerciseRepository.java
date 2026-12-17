@@ -1,0 +1,21 @@
+package hei.school.repository;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+import hei.school.domain.Exercise;
+
+public interface ExerciseRepository {
+
+    List<Exercise> findAll();
+
+    Optional<Exercise> findById(long id);
+
+    long create(long teacherId, String title, String description, double maxPoints,
+                LocalDate deadline, Integer durationMinutes);
+
+    Optional<LocalDateTime> findStart(long exerciseId, long studentId);
+
+    void saveStart(long exerciseId, long studentId, LocalDateTime startedAt);
+}
