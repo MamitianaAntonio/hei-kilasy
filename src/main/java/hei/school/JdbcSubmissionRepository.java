@@ -2,8 +2,8 @@ package hei.school;
 
 import java.math.BigDecimal;
 import java.sql.Timestamp;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -37,6 +37,18 @@ public class JdbcSubmissionRepository implements SubmissionRepository {
                 rs.getString("email"),
                 rs.getString("phone"));
     };
+
+    private static final RowMapper<GradeExportRow> EXPORT_ROW_MAPPER = (rs, rowNum) -> new GradeExportRow(
+            rs.getString("reference"),
+            rs.getString("full_name"),
+            rs.getString("email"),
+            rs.getString("cohort"),
+            rs.getString("title"),
+            rs.getDate("deadline") == null ? null : rs.getDate("deadline").toLocalDate(),
+            rs.getTimestamp("submitted_at").toLocalDateTime(),
+            rs.getBigDecimal("raw_points"),
+            rs.getBigDecimal("max_points"),
+            rs.getBoolean("late"));
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -93,5 +105,18 @@ public class JdbcSubmissionRepository implements SubmissionRepository {
         jdbcTemplate.update(
                 "UPDATE submission SET raw_points = ?, feedback = ?, graded_at = now() WHERE id = ?",
                 rawPoints, feedback, id);
+    }
+
+    @Override
+    public List<GradeExportRow> findGradeExportRows() {
+        return jdbcTemplate.query(
+                "SELECT st.reference, st.full_name, st.email, st.cohort, e.title, e.deadline, "
+                        + "s.submitted_at, s.raw_points, e.max_points, "
+                        + "(s.submitted_at::date > e.deadline) AS late "
+                        + "FROM submission s "
+                        + "JOIN student st ON st.id = s.student_id "
+                        + "JOIN exercise e ON e.id = s.exercise_id "
+                        + "ORDER BY st.full_name, e.deadline",
+                EXPORT_ROW_MAPPER);
     }
 }

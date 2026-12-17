@@ -1,6 +1,7 @@
 package hei.school;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 public interface SubmissionRepository {
@@ -15,4 +16,6 @@ public interface SubmissionRepository {
     Optional<GradingContext> findGradingContext(long id);
 
     void updateGrade(long id, double rawPoints, String feedback);
+
+    List<GradeExportRow> findGradeExportRows();
 }
