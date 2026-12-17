@@ -1,11 +1,11 @@
 package hei.school;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RestController;
@@ -14,14 +14,23 @@ import org.springframework.web.bind.annotation.RestController;
 public class StudentController {
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private StudentRepository studentRepository;
 
     @Autowired
     private GradeReport gradeReport;
 
     @GetMapping("/students")
     public List<Map<String, Object>> list() {
-        return jdbcTemplate.queryForList("SELECT id, reference, full_name, email, phone, cohort FROM student ORDER BY full_name");
+        return studentRepository.findAll().stream().map(student -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", student.id());
+            row.put("reference", student.reference());
+            row.put("full_name", student.fullName());
+            row.put("email", student.email());
+            row.put("phone", student.phone());
+            row.put("cohort", student.cohort());
+            return row;
+        }).toList();
     }
 
     @GetMapping("/students/{id}/transcript")

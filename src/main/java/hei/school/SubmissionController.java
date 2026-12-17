@@ -1,16 +1,13 @@
 package hei.school;
 
-import java.math.BigDecimal;
-import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,13 +21,19 @@ import org.springframework.web.bind.annotation.RestController;
 public class SubmissionController {
 
     @Autowired
-    private JdbcTemplate jdbcTemplate;
+    private ExerciseRepository exerciseRepository;
 
     @Autowired
-    private JavaMailSender mailSender;
+    private StudentRepository studentRepository;
+
+    @Autowired
+    private SubmissionRepository submissionRepository;
 
     @Autowired
     private GradeCalculator gradeCalculator;
+
+    @Autowired
+    private JavaMailSender mailSender;
 
     @PostMapping("/exercises/{id}/submissions")
     public ResponseEntity<?> submit(@PathVariable long id, @RequestBody Map<String, Object> body) {
@@ -47,32 +50,28 @@ public class SubmissionController {
             return ResponseEntity.badRequest().body(Map.of("error", "Le lien doit pointer vers GitHub"));
         }
 
-        List<Map<String, Object>> exercises = jdbcTemplate.queryForList("SELECT * FROM exercise WHERE id = ?", id);
-        if (exercises.isEmpty()) {
+        Optional<Exercise> exerciseOpt = exerciseRepository.findById(id);
+        if (exerciseOpt.isEmpty()) {
             return ResponseEntity.status(404).body(Map.of("error", "Exercice introuvable"));
         }
-        List<Map<String, Object>> students = jdbcTemplate.queryForList("SELECT * FROM student WHERE id = ?", studentId);
-        if (students.isEmpty()) {
+        if (studentRepository.findById(studentId).isEmpty()) {
             return ResponseEntity.status(404).body(Map.of("error", "Étudiant introuvable"));
         }
-        Integer already = jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM submission WHERE exercise_id = ? AND student_id = ?", Integer.class, id, studentId);
-        if (already != null && already > 0) {
+        if (submissionRepository.existsFor(id, studentId)) {
             return ResponseEntity.status(409).body(Map.of("error", "Cet étudiant a déjà soumis cet exercice"));
         }
 
-        LocalDate deadline = exercises.get(0).get("deadline") == null ? null
-                : ((java.sql.Date) exercises.get(0).get("deadline")).toLocalDate();
-        Integer duration = (Integer) exercises.get(0).get("duration_minutes");
+        Exercise exercise = exerciseOpt.get();
+        LocalDate deadline = exercise.deadline();
+        Integer duration = exercise.durationMinutes();
         LocalDateTime now = LocalDateTime.now();
         if (duration != null) {
-            List<Map<String, Object>> starts = jdbcTemplate.queryForList(
-                    "SELECT started_at FROM exercise_start WHERE exercise_id = ? AND student_id = ?", id, studentId);
-            if (starts.isEmpty()) {
+            Optional<LocalDateTime> startedAtOpt = exerciseRepository.findStart(id, studentId);
+            if (startedAtOpt.isEmpty()) {
                 return ResponseEntity.status(422).body(Map.of("error",
                         "Cet exercice est minuté : démarrez-le avec POST /exercises/" + id + "/start avant de soumettre"));
             }
-            LocalDateTime startedAt = ((Timestamp) starts.get(0).get("started_at")).toLocalDateTime();
+            LocalDateTime startedAt = startedAtOpt.get();
             if (now.isAfter(startedAt.plusMinutes(duration))) {
                 return ResponseEntity.status(422).body(Map.of("error",
                         "Temps écoulé : l'exercice durait " + duration + " minutes et a été démarré à " + startedAt));
@@ -80,10 +79,7 @@ public class SubmissionController {
         }
         boolean late = gradeCalculator.isLate(deadline, now);
 
-        jdbcTemplate.update(
-                "INSERT INTO submission (exercise_id, student_id, content, repo_url, submitted_at) VALUES (?, ?, ?, ?, ?)",
-                id, studentId, content, repoUrl, Timestamp.valueOf(now));
-        Long submissionId = jdbcTemplate.queryForObject("SELECT max(id) FROM submission", Long.class);
+        long submissionId = submissionRepository.create(id, studentId, content, repoUrl, now);
 
         Map<String, Object> result = new HashMap<>();
         result.put("id", submissionId);
@@ -95,30 +91,27 @@ public class SubmissionController {
 
     @GetMapping("/submissions/{id}")
     public ResponseEntity<?> get(@PathVariable long id) {
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT s.*, e.title, e.deadline, e.max_points FROM submission s JOIN exercise e ON e.id = s.exercise_id WHERE s.id = ?",
-                id);
-        if (rows.isEmpty()) {
+        Optional<SubmissionDetail> found = submissionRepository.findDetail(id);
+        if (found.isEmpty()) {
             return ResponseEntity.status(404).body(Map.of("error", "Soumission introuvable"));
         }
-        Map<String, Object> row = rows.get(0);
-        LocalDate deadline = row.get("deadline") == null ? null : ((java.sql.Date) row.get("deadline")).toLocalDate();
-        LocalDateTime submittedAt = ((Timestamp) row.get("submitted_at")).toLocalDateTime();
+        SubmissionDetail detail = found.get();
+        LocalDateTime submittedAt = detail.submittedAt();
 
         Map<String, Object> result = new HashMap<>();
-        result.put("id", row.get("id"));
-        result.put("exercise", row.get("title"));
-        result.put("studentId", row.get("student_id"));
-        result.put("content", row.get("content"));
-        result.put("repoUrl", row.get("repo_url"));
+        result.put("id", detail.id());
+        result.put("exercise", detail.exercise());
+        result.put("studentId", detail.studentId());
+        result.put("content", detail.content());
+        result.put("repoUrl", detail.repoUrl());
         result.put("submittedAt", submittedAt);
-        result.put("late", gradeCalculator.isLate(deadline, submittedAt));
-        if (row.get("raw_points") != null) {
-            double raw = ((BigDecimal) row.get("raw_points")).doubleValue();
-            double max = ((BigDecimal) row.get("max_points")).doubleValue();
+        result.put("late", gradeCalculator.isLate(detail.deadline(), submittedAt));
+        if (detail.rawPoints() != null) {
+            double raw = detail.rawPoints().doubleValue();
+            double max = detail.maxPoints().doubleValue();
             result.put("rawPoints", raw);
-            result.put("grade", gradeCalculator.computeGrade(raw, max, deadline, submittedAt).doubleValue());
-            result.put("feedback", row.get("feedback"));
+            result.put("grade", gradeCalculator.computeGrade(raw, max, detail.deadline(), submittedAt).doubleValue());
+            result.put("feedback", detail.feedback());
         }
         return ResponseEntity.ok(result);
     }
@@ -131,35 +124,29 @@ public class SubmissionController {
         double points = ((Number) body.get("points")).doubleValue();
         String feedback = (String) body.get("feedback");
 
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT s.*, e.title, e.deadline, e.max_points, st.full_name, st.email, st.phone "
-                        + "FROM submission s JOIN exercise e ON e.id = s.exercise_id JOIN student st ON st.id = s.student_id "
-                        + "WHERE s.id = ?",
-                id);
-        if (rows.isEmpty()) {
+        Optional<GradingContext> found = submissionRepository.findGradingContext(id);
+        if (found.isEmpty()) {
             return ResponseEntity.status(404).body(Map.of("error", "Soumission introuvable"));
         }
-        Map<String, Object> row = rows.get(0);
-        double max = ((BigDecimal) row.get("max_points")).doubleValue();
+        GradingContext context = found.get();
+        double max = context.maxPoints().doubleValue();
         if (points < 0 || points > max) {
             return ResponseEntity.badRequest().body(Map.of("error", "Les points doivent être entre 0 et " + max));
         }
 
-        jdbcTemplate.update("UPDATE submission SET raw_points = ?, feedback = ?, graded_at = now() WHERE id = ?",
-                points, feedback, id);
+        submissionRepository.updateGrade(id, points, feedback);
 
-        LocalDate deadline = row.get("deadline") == null ? null : ((java.sql.Date) row.get("deadline")).toLocalDate();
-        LocalDateTime submittedAt = ((Timestamp) row.get("submitted_at")).toLocalDateTime();
-        boolean late = gradeCalculator.isLate(deadline, submittedAt);
-        double grade = gradeCalculator.computeGrade(points, max, deadline, submittedAt).doubleValue();
+        boolean late = gradeCalculator.isLate(context.deadline(), context.submittedAt());
+        double grade = gradeCalculator.computeGrade(points, max, context.deadline(), context.submittedAt())
+                .doubleValue();
 
         // notify the student by email
-        String fullName = (String) row.get("full_name");
+        String fullName = context.studentFullName();
         String firstName = fullName.split(" ")[0];
-        String title = (String) row.get("title");
+        String title = context.exerciseTitle();
         SimpleMailMessage message = new SimpleMailMessage();
         message.setFrom("notes@kilasy.test");
-        message.setTo((String) row.get("email"));
+        message.setTo(context.studentEmail());
         message.setSubject("Kilasy : nouvelle note pour " + title);
         String text = "Bonjour " + firstName + ",\n\n"
                 + "Ta note pour « " + title + " » est disponible : " + grade + "/20.\n";
@@ -169,10 +156,10 @@ public class SubmissionController {
         text += "\nL'équipe Kilasy";
         message.setText(text);
         mailSender.send(message);
-        System.out.println("Email de note envoyé à " + row.get("email"));
+        System.out.println("Email de note envoyé à " + context.studentEmail());
 
         // notify the student by SMS (simulated: the provider is not chosen yet)
-        System.out.println("[SMS] " + row.get("phone") + " : Votre note pour « " + title
+        System.out.println("[SMS] " + context.studentPhone() + " : Votre note pour « " + title
                 + " » est disponible : " + String.valueOf(grade).replace('.', ',') + "/20.");
 
         Map<String, Object> result = new HashMap<>();
